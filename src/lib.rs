@@ -9,10 +9,11 @@ mod entity_render;
 
 use std::mem::size_of;
 use std::rc::Rc;
-use instant::Instant;
+use web_time::Instant;
 use wgpu::RenderPipeline;
-use winit::event::{DeviceEvent, KeyboardInput, VirtualKeyCode, WindowEvent};
+use winit::event::{DeviceEvent, KeyEvent, WindowEvent};
 use winit::event::ElementState::Pressed;
+use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::CursorGrabMode;
 use crate::camera::{CameraController, CameraHandle, SpectatorCameraController};
 use crate::chunk_mesh::{ChunkList, TextureAtlas};
@@ -68,17 +69,17 @@ impl App for State {
         ]);
 
         let render_pipeline_layout = ctx.pipeline_layout(&[
-            &camera.camera_bind_group_layout,
-            &info_bind_group_layout,
-            &atlas.layout
+            Some(&camera.camera_bind_group_layout),
+            Some(&info_bind_group_layout),
+            Some(&atlas.layout),
         ]);
 
         let render_pipeline = ctx.render_pipeline(
-            "main", &render_pipeline_layout, &[wgpu::VertexBufferLayout {
+            "main", &render_pipeline_layout, &[Some(wgpu::VertexBufferLayout {
                 array_stride: size_of::<ModelVertex>() as wgpu::BufferAddress,
                 step_mode: wgpu::VertexStepMode::Vertex,
                 attributes: ModelVertex::ATTRIBS
-            }], include_str!("shader.wgsl")
+            })], include_str!("shader.wgsl")
         );
 
         let chunks = ChunkList::new(ctx.clone(), atlas.clone(), info_bind_group_layout);
@@ -104,9 +105,9 @@ impl App for State {
         self.controller.handle_window_event(event);
 
         if let WindowEvent::KeyboardInput {
-            input:
-            KeyboardInput {
-                virtual_keycode: Some(key),
+            event:
+            KeyEvent {
+                physical_key: PhysicalKey::Code(key),
                 state,
                 ..
             },
@@ -114,9 +115,9 @@ impl App for State {
             ..
         } = event {
             match key {
-                VirtualKeyCode::Key1 => self.controller.speed /= 2.0,
-                VirtualKeyCode::Key2 => self.controller.speed *= 2.0,
-                VirtualKeyCode::Tab => if *state == Pressed {
+                KeyCode::Digit1 => self.controller.speed /= 2.0,
+                KeyCode::Digit2 => self.controller.speed *= 2.0,
+                KeyCode::Tab => if *state == Pressed {
                     self.cursor_lock = !self.cursor_lock;
                     if self.cursor_lock {
                         let _ = self.ctx.window.set_cursor_grab(CursorGrabMode::Locked);
@@ -128,7 +129,7 @@ impl App for State {
                     self.controller.frozen = !self.controller.frozen;
                 }
                 #[cfg(feature = "profiling")]
-                VirtualKeyCode::P => if *state == Pressed {
+                KeyCode::KeyP => if *state == Pressed {
                     self.chunks.log_profile();
                     self.world.log_profile();
                     self.entities.log_profile();
@@ -150,10 +151,13 @@ impl App for State {
         self.logic.run_tick(self, dt);
     }
 
-    fn render(&mut self) -> Result<(), wgpu::SurfaceError> {
+    fn render(&mut self) -> Result<(), wgpu::CurrentSurfaceTexture> {
         let mut encoder = self.ctx.command_encoder("render");
 
-        let output = self.ctx.surface.get_current_texture()?;
+        let output = self.ctx.surface.get_current_texture();
+        let wgpu::CurrentSurfaceTexture::Success(output) = output else {
+            return Err(output)
+        };
         let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         {
@@ -171,13 +175,14 @@ impl App for State {
             encoder.finish()
         ]);
 
-        output.present();
+        self.ctx.window.pre_present_notify();
+        self.ctx.queue.present(output);
 
         Ok(())
     }
 
     fn resize(&mut self, new_size: winit::dpi::PhysicalSize<u32>) {
-        if self.ctx.resize(&new_size) {
+        if self.ctx.resize(new_size) {
             self.depth_texture = Texture::create_depth_texture(&self.ctx.device, &self.ctx.config.borrow(), "depth_texture");
             self.camera.camera.resize(new_size.width, new_size.height);
         }

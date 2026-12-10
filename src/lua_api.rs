@@ -6,8 +6,6 @@ use common::pos::Tile;
 use std::alloc::{GlobalAlloc, Layout};
 use std::ptr;
 use glam::{Mat4, Vec3};
-use crate::worldgen::generate;
-use instant::Duration;
 use crate::entity_render::EntityInfo;
 use crate::window::{App, ref_to_bytes};
 
@@ -47,7 +45,7 @@ pub mod lua {
     use std::ffi::c_void;
     use crate::State;
     use wasm_bindgen::prelude::*;
-    use instant::Duration;
+    use web_time::Duration;
 
     pub struct GameLogic {}
 

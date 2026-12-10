@@ -1,8 +1,10 @@
 use std::f32::consts::FRAC_PI_2;
-use instant::Instant;
+use web_time::Instant;
 use glam::{Mat4, Vec3, Vec4};
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{DeviceEvent, ElementState, KeyboardInput, MouseButton, MouseScrollDelta, VirtualKeyCode, WindowEvent};
+use winit::event::{DeviceEvent, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::keyboard::KeyCode;
+use winit::keyboard::PhysicalKey::Code;
 use crate::window::{ref_to_bytes, WindowContext};
 
 pub struct CameraHandle {
@@ -37,7 +39,7 @@ pub struct RawCamera {
 pub trait CameraController {
     fn process_scroll(&mut self, delta: &MouseScrollDelta);
     fn process_mouse(&mut self, mouse_dx: f64, mouse_dy: f64);
-    fn process_keyboard(&mut self, key: VirtualKeyCode, state: ElementState) -> bool;
+    fn process_keyboard(&mut self, key: KeyCode, state: ElementState) -> bool;
     fn set_mouse_pressed(&mut self, pressed: bool);
 
     /// Adjusts the CameraPerspective based on any user input received this frame.
@@ -46,9 +48,9 @@ pub trait CameraController {
     fn handle_window_event(&mut self, event: &WindowEvent) -> bool {
         match event {
             WindowEvent::KeyboardInput {
-                input:
-                KeyboardInput {
-                    virtual_keycode: Some(key),
+                event:
+                KeyEvent {
+                    physical_key: Code(key),
                     state,
                     ..
                 },
@@ -226,7 +228,7 @@ impl CameraController for SpectatorCameraController {
         self.rotate_vertical = mouse_dy as f32;
     }
 
-    fn process_keyboard(&mut self, key: VirtualKeyCode, state: ElementState) -> bool {
+    fn process_keyboard(&mut self, key: KeyCode, state: ElementState) -> bool {
         if self.frozen { return false; }
         let amount = if state == ElementState::Pressed {
             1.0
@@ -234,31 +236,31 @@ impl CameraController for SpectatorCameraController {
             0.0
         };
         match key {
-            VirtualKeyCode::W | VirtualKeyCode::Up => {
+            KeyCode::KeyW | KeyCode::ArrowUp => {
                 self.amount_forward = amount;
                 true
             }
-            VirtualKeyCode::S | VirtualKeyCode::Down => {
+            KeyCode::KeyS | KeyCode::ArrowDown => {
                 self.amount_backward = amount;
                 true
             }
-            VirtualKeyCode::A | VirtualKeyCode::Left => {
+            KeyCode::KeyA | KeyCode::ArrowLeft => {
                 self.amount_left = amount;
                 true
             }
-            VirtualKeyCode::D | VirtualKeyCode::Right => {
+            KeyCode::KeyD | KeyCode::ArrowRight => {
                 self.amount_right = amount;
                 true
             }
-            VirtualKeyCode::Space => {
+            KeyCode::Space => {
                 self.amount_up = amount;
                 true
             }
-            VirtualKeyCode::LShift => {
+            KeyCode::ShiftLeft => {
                 self.amount_down = amount;
                 true
             },
-            VirtualKeyCode::LControl => {
+            KeyCode::ControlLeft => {
                 self.control_held = state == ElementState::Pressed;
                 true
             }

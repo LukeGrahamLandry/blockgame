@@ -1,15 +1,18 @@
 use std::cell::RefCell;
+use std::process::exit;
 use std::rc::Rc;
 use std::slice;
 use std::mem::size_of;
-use instant::Instant;
+use std::sync::Arc;
+use web_time::Instant;
 use image::{GenericImageView};
 
 use wgpu::PresentMode;
 use winit::dpi::PhysicalSize;
-use winit::event::{DeviceEvent, ElementState, Event, KeyboardInput, VirtualKeyCode, WindowEvent};
-use winit::event_loop::{ControlFlow, EventLoop};
-use winit::window::{CursorGrabMode, Window, WindowBuilder};
+use winit::event::{DeviceEvent, ElementState, Event, KeyEvent, WindowEvent};
+use winit::event_loop::EventLoop;
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{CursorGrabMode, Window, WindowAttributes};
 use wgpu::*;
 use wgpu::util::DeviceExt;
 
@@ -39,12 +42,12 @@ pub struct MeshUniform {
 }
 
 pub struct WindowContext {
-    pub surface: wgpu::Surface,
+    pub surface: wgpu::Surface<'static>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub config: RefCell<wgpu::SurfaceConfiguration>,
     pub size: RefCell<PhysicalSize<u32>>,
-    pub window: Window,
+    pub window: Arc<Window>,
     pub timer: RefCell<FrameTimer>,
 }
 
@@ -92,59 +95,33 @@ pub trait App {
     fn handle_device_event(&mut self, event: &DeviceEvent);
     /// Just called before render. But there's a semantic separation and I think it's nice to put it in the same impl block.
     fn update(&mut self);
-    fn render(&mut self) -> Result<(), wgpu::SurfaceError>;
+    fn render(&mut self) -> Result<(), wgpu::CurrentSurfaceTexture>;
     fn resize(&mut self, new_size: PhysicalSize<u32>);
 }
 
 impl WindowContext {
     async fn new() -> (Rc<WindowContext>, EventLoop<()>) {
-        let event_loop = EventLoop::new();
-        let mut window = WindowBuilder::new().build(&event_loop).unwrap();
+        let event_loop = EventLoop::new().unwrap();
+        let mut window = Arc::new(event_loop.create_window(WindowAttributes::default()).unwrap());
 
-        platform_setup(&mut window);
+        platform_setup(Arc::get_mut(&mut window).unwrap());
         window.set_cursor_grab(CursorGrabMode::Locked).unwrap();
         window.set_cursor_visible(false);
 
         let size = window.inner_size();
 
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            flags: Default::default(),
-            dx12_shader_compiler: Default::default(),
-            gles_minor_version: Default::default(),
-        });
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
 
-        let surface = unsafe { instance.create_surface(&window) }.unwrap();
+        let surface = instance.create_surface(Arc::clone(&window)).unwrap();
 
-        let adapter = instance.request_adapter(
-            &wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::default(),
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-            },
-        ).await.unwrap();
-
-        let mut limits = if cfg!(target_arch = "wasm32") {
-            wgpu::Limits::downlevel_webgl2_defaults()
-        } else {
-            wgpu::Limits::default()
-        };
-        limits.max_bindings_per_bind_group = 640;
-
+        let adapter = instance.request_adapter(&RequestAdapterOptions::default()).await.unwrap();
         let (device, queue) = adapter.request_device(
-            &wgpu::DeviceDescriptor {
-                features: wgpu::Features::empty(),
-                limits,
-                label: None,
-            },
-            None,
+            &wgpu::DeviceDescriptor::default(),
         ).await.unwrap();
 
         let surface_caps = surface.get_capabilities(&adapter);
 
-        let surface_format = surface_caps.formats.iter()
-            .copied().find(|f| f.is_srgb())
-            .unwrap_or(surface_caps.formats[0]);
+        let surface_format = surface_caps.formats[0];
 
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -154,12 +131,14 @@ impl WindowContext {
             present_mode: surface_caps.present_modes[0],
             alpha_mode: surface_caps.alpha_modes[0],
             view_formats: vec![],
+            color_space: wgpu::SurfaceColorSpace::Auto,
+            desired_maximum_frame_latency: 2,
         };
 
         surface.configure(&device, &config);
 
         (Rc::new(WindowContext {
-            window,
+            window: Arc::clone(&window),
             surface,
             device,
             queue,
@@ -179,34 +158,37 @@ impl WindowContext {
         let mut vsync_on = true;
         let end = Instant::now();
         println!("Initialized in {} ms; present_mode={:?}", (end - start).as_millis(), ctx.config.borrow().present_mode);
-        event_loop.run(move |event, _, control_flow| match event {
+        event_loop.run(move |event, _| 
+            match event {
             Event::DeviceEvent { ref event, .. } => { app.handle_device_event(event); }
             Event::WindowEvent {
                 ref event,
                 window_id,
             } if window_id == ctx.window.id() => if !app.handle_window_event(event) {
                 match event {
+                    #[cfg(not(target_arch = "wasm32"))]
                     WindowEvent::CloseRequested
                     | WindowEvent::KeyboardInput {
-                        input:
-                        KeyboardInput {
+                        event:
+                        KeyEvent {
                             state: ElementState::Pressed,
-                            virtual_keycode: Some(VirtualKeyCode::Escape),
+                            physical_key: PhysicalKey::Code(KeyCode::Escape),
                             ..
                         },
                         ..
-                    } => *control_flow = ControlFlow::Exit,
+                    } => exit(0),
                     WindowEvent::Resized(physical_size) => {
                         app.resize(*physical_size)
                     }
-                    WindowEvent::ScaleFactorChanged { new_inner_size, .. } => {
-                        app.resize(**new_inner_size)
+                    WindowEvent::ScaleFactorChanged { .. } => {
+                        let size = *ctx.size.borrow();
+                        app.resize(size)
                     }
                     WindowEvent::KeyboardInput {
-                        input:
-                        KeyboardInput {
+                        event:
+                        KeyEvent {
                             state: ElementState::Pressed,
-                            virtual_keycode: Some(VirtualKeyCode::V),
+                            physical_key: PhysicalKey::Code(KeyCode::KeyV),
                             ..
                         },
                         ..
@@ -214,36 +196,35 @@ impl WindowContext {
                         vsync_on = !vsync_on;
                         ctx.config.borrow_mut().present_mode = if vsync_on { PresentMode::AutoVsync } else { PresentMode::AutoNoVsync };
                         let size = { *ctx.size.borrow() };
-                        ctx.resize(&size);
+                        ctx.resize(size);
                         ctx.timer.borrow_mut().reset();
                         println!("set present_mode={:?}", ctx.config.borrow().present_mode);
+                    }
+                    WindowEvent::RedrawRequested => {
+                        app.update();
+                        match app.render() {
+                            Ok(_) => {}
+                            Err(wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Suboptimal(_) | wgpu::CurrentSurfaceTexture::Outdated) => {
+                                let size = *ctx.size.borrow();
+                                app.resize(size);
+                            },
+                            Err(e) => eprintln!("{:?}", e),
+                        }
+                        ctx.timer.borrow_mut().update();
                     }
                     _ => {}
                 }
             },
-            Event::RedrawRequested(window_id) if window_id == ctx.window.id() => {
-                app.update();
-                match app.render() {
-                    Ok(_) => {}
-                    Err(wgpu::SurfaceError::Lost) => {
-                        let size = *ctx.size.borrow();
-                        app.resize(size);
-                    },
-                    Err(wgpu::SurfaceError::OutOfMemory) => *control_flow = ControlFlow::Exit,
-                    Err(e) => eprintln!("{:?}", e),
-                }
-                ctx.timer.borrow_mut().update();
-            }
-            Event::MainEventsCleared => {
+            Event::AboutToWait => {
                 ctx.window.request_redraw();
             }
             _ => {}
-        });
+        }).unwrap();
     }
 
-    pub fn resize(&self, new_size: &PhysicalSize<u32>) -> bool {
+    pub fn resize(&self, new_size: PhysicalSize<u32>) -> bool {
         if new_size.width > 0 && new_size.height > 0 {
-            *self.size.borrow_mut() = *new_size;
+            *self.size.borrow_mut() = new_size;
             let mut config = self.config.borrow_mut();
             config.width = new_size.width;
             config.height = new_size.height;
@@ -260,18 +241,18 @@ fn platform_setup(window: &mut Window){
     use winit::dpi::LogicalSize;
     let w = web_sys::window().unwrap().inner_width().unwrap().as_f64().unwrap() as u32;
     let h = web_sys::window().unwrap().inner_height().unwrap().as_f64().unwrap() as u32;
-    window.set_inner_size(LogicalSize::new(w, h));
 
     use winit::platform::web::WindowExtWebSys;
     web_sys::window()
         .and_then(|win| win.document())
         .and_then(|doc| {
             let dst = doc.get_element_by_id("game")?;
-            let canvas = web_sys::Element::from(window.canvas());
+            let canvas = web_sys::Element::from(window.canvas()?);
             dst.append_child(&canvas).ok()?;
             Some(())
         })
         .expect("Couldn't append canvas to document body.");
+    window.request_inner_size(LogicalSize::new(w, h));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -372,17 +353,17 @@ impl WindowContext {
     }
 
     // This could go right in create_render_pipeline but maybe its good to let you reuse layouts.
-    pub fn pipeline_layout(&self, bind_group_layouts: &[&BindGroupLayout]) -> PipelineLayout{
+    pub fn pipeline_layout(&self, bind_group_layouts: &[Option<&BindGroupLayout>]) -> PipelineLayout{
         self.device.create_pipeline_layout(
             &PipelineLayoutDescriptor {
                 label: None,
-                bind_group_layouts,
-                push_constant_ranges: &[],
+                bind_group_layouts: bind_group_layouts,
+                immediate_size: 0,
             }
         )
     }
 
-    pub fn render_pipeline(&self, label: &str, layout: &PipelineLayout, vertex_layouts: &[VertexBufferLayout], shader: &str) -> RenderPipeline {
+    pub fn render_pipeline(&self, label: &str, layout: &PipelineLayout, vertex_layouts: &[Option<VertexBufferLayout>], shader: &str) -> RenderPipeline {
         let shader = self.device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&*concat(label, "Render Shader")),
             source: ShaderSource::Wgsl(shader.into()),
@@ -392,12 +373,13 @@ impl WindowContext {
             layout: Some(layout),
             vertex: VertexState {
                 module: &shader,
-                entry_point: "vs_main",
+                entry_point: Some("vs_main"),
                 buffers: vertex_layouts,
+                compilation_options: PipelineCompilationOptions::default(),
             },
             fragment: Some(FragmentState {
                 module: &shader,
-                entry_point: "fs_main",
+                entry_point: Some("fs_main"),
                 targets: &[Some(ColorTargetState {
                     format: self.config.borrow().format,
                     // TODO: is this slower than REPLACE? Is it worth having two pipelines where one does things that I know don't have transparency and then you draw the rest on top?
@@ -411,6 +393,7 @@ impl WindowContext {
                     }),
                     write_mask: ColorWrites::ALL,
                 })],
+                compilation_options: PipelineCompilationOptions::default(),
             }),
             primitive: PrimitiveState {
                 topology: PrimitiveTopology::TriangleList,
@@ -423,8 +406,8 @@ impl WindowContext {
             },
             depth_stencil: Some(DepthStencilState {
                 format: Texture::DEPTH_FORMAT,
-                depth_write_enabled: true,
-                depth_compare: CompareFunction::Less,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::Less),
                 stencil: StencilState::default(),
                 bias: DepthBiasState::default(),
             }),
@@ -434,7 +417,8 @@ impl WindowContext {
                 // TODO: before trying the big transparency thing. try with this. browser says: Multisample count (1) must be > 1 when alphaToCoverage is enabled.
                 alpha_to_coverage_enabled: false,
             },
-            multiview: None,
+            cache: None,
+            multiview_mask: None,
         })
     }
 
@@ -461,7 +445,8 @@ impl WindowContext {
                             }
                         ),
                         store: StoreOp::Store,
-                    }
+                    },
+                    depth_slice: None,
                 })
             ],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -474,6 +459,7 @@ impl WindowContext {
             }),
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         })
     }
 }
@@ -513,18 +499,19 @@ impl Texture {
                 format: wgpu::TextureFormat::Rgba8UnormSrgb,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             }
         );
 
         queue.write_texture(
-            wgpu::ImageCopyTexture {
+            wgpu::TexelCopyTextureInfo {
                 texture: &texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
             &rgba,
-            wgpu::ImageDataLayout {
+            wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(4 * dimensions.0),
                 rows_per_image: Some(dimensions.1),
@@ -539,7 +526,7 @@ impl Texture {
             address_mode_w: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Nearest,  // Sharp pixels when up-scaling low resolution textures.
             min_filter: wgpu::FilterMode::Nearest,
-            mipmap_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
 
@@ -561,6 +548,7 @@ impl Texture {
             format: Self::DEPTH_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         };
         let texture = device.create_texture(&desc);
 
@@ -572,7 +560,7 @@ impl Texture {
                 address_mode_w: wgpu::AddressMode::ClampToEdge,
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
-                mipmap_filter: wgpu::FilterMode::Nearest,
+                mipmap_filter: wgpu::MipmapFilterMode::Nearest,
                 compare: Some(wgpu::CompareFunction::LessEqual),
                 lod_min_clamp: 0.0,
                 lod_max_clamp: 100.0,
