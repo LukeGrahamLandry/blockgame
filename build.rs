@@ -30,5 +30,6 @@ fn compile_lua(files: &[&str]) {
     let path = std::env::var("OUT_DIR").unwrap() + "/compiled.lua";
     fs::write(path, native_lua).unwrap();
     let path = "./assets/generated/compiled.lua.js";
+    fs::create_dir_all("./assets/generated").unwrap();
     fs::write(path, js_src).unwrap();
 }
